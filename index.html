@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+
+  <head>
+    <meta charset="UTF-8">
+    <title>Three.js Kinetic Network</title>
+    
+
+  </head>
+    
+  <body>
+  <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cosmic Structures</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+    * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+    }
+    html, body {
+        overflow: hidden;
+    }
+    canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        position: absolute;
+        top: 0;
+        left: 0;
+        z-index: 1;
+    }
+</style>
+
+<canvas id="neural-network-canvas"></canvas>
+<script type="importmap">
+{
+    "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.162.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.162.0/examples/jsm/"
+    }
+}
+</script>
+<script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import { FilmPass } from 'three/addons/postprocessing/FilmPass.js';
+    import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+    const config = {
+        paused: false,
+        activePaletteIndex: 0,
+        densityFactor: 0.55
+    };
+    const colorPalettes = [
+        [new THREE.Color(0x0A4D68), new THREE.Color(0x088395), new THREE.Color(0x05BFDB), new THREE.Color(0x00FFCA)],
+        [new THREE.Color(0x4A0E5D), new THREE.Color(0x8C1A81), new THREE.Color(0xD22A8A), new THREE.Color(0xFF487A)],
+        [new THREE.Color(0xF9F871), new THREE.Color(0xFFC75F), new THREE.Color(0xFF9671), new THREE.Color(0xFF6F91)],
+        [new THREE.Color(0x1E2A78), new THREE.Color(0x344FA1), new THREE.Color(0x3A86FF), new THREE.Color(0x8338EC)],
+        [new THREE.Color(0x004B23), new THREE.Color(0x007200), new THREE.Color(0x38B000), new THREE.Color(0x70E000)],
+        [new THREE.Color(0xFF0000), new THREE.Color(0xFF7B00), new THREE.Color(0xFFD300), new THREE.Color(0xFFFF00)]
+    ];
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x000000, 0.0008);
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1500);
+    camera.position.set(0, 5, 25);
+    const canvasElement = document.getElementById('neural-network-canvas');
+    const renderer = new THREE.WebGLRenderer({ canvas: canvasElement, antialias: true, powerPreference: "high-performance" });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setClearColor(0x000000);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    
+    function createStarfield() {
+        const count = 15000, pos = [];
+        for (let i = 0; i < count; i++) {
+            const r = THREE.MathUtils.randFloat(80, 200);
+            const phi = Math.acos(THREE.MathUtils.randFloatSpread(2));
+            const theta = THREE.MathUtils.randFloat(0, Math.PI * 2);
+            pos.push(r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi));
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        const mat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.25, sizeAttenuation: true, depthWrite: false, opacity: 0.7, transparent: true });
+        return new THREE.Points(geo, mat);
+    }
+    const starField = createStarfield();
+    scene.add(starField);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.04;
+    controls.rotateSpeed = 0.6;
+    controls.minDistance = 10;
+    controls.maxDistance = 120;
+    controls.autoRotate = true;
+    controls.autoRotateSpeed = 0.05;
+    controls.enablePan = false;
+
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.08, 0.3, 0.88);
+    composer.addPass(bloomPass);
+    const filmPass = new FilmPass(0.25, 0.3, 1024, false);
+    composer.addPass(filmPass);
+    composer.addPass(new OutputPass());
+
+    const pulseUniforms = {
+        uTime: { value: 0.0 },
+        uPulsePositions: { value: [new THREE.Vector3(1e3, 1e3, 1e3), new THREE.Vector3(1e3, 1e3, 1e3), new THREE.Vector3(1e3, 1e3, 1e3)] },
+        uPulseTimes: { value: [-1e3, -1e3, -1e3] },
+        uPulseColors: { value: [new THREE.Color(1, 1, 1), new THREE.Color(1, 1, 1), new THREE.Color(1, 1, 1)] },
+        uPulseSpeed: { value: 18.0 },
+        uBaseNodeSize: { value: 0.6 },
+    };
+    const colorFunctions = `
+        vec3 rgb2hsl(vec3 color) {
+            float maxVal = max(max(color.r, color.g), color.b);
+            float minVal = min(min(color.r, color.g), color.b);
+            float h, s, l = (maxVal + minVal) / 2.0;
+            if (maxVal == minVal) { h = 0.0; s = 0.0; } else {
+                float d = maxVal - minVal;
+                s = l > 0.5 ? d / (2.0 - maxVal - minVal) : d / (maxVal + minVal);
+                if (maxVal == color.r) h = (color.g - color.b) / d + (color.g < color.b ? 6.0 : 0.0);
+                else if (maxVal == color.g) h = (color.b - color.r) / d + 2.0;
+                else h = (color.r - color.g) / d + 4.0;
+                h /= 6.0;
+            }
+            return vec3(h, s, l);
+        }
+        float hue2rgb(float f1, float f2, float hue) {
+            if (hue < 0.0) hue += 1.0;
+            if (hue > 1.0) hue -= 1.0;
+            if ((6.0 * hue) < 1.0) return f1 + (f2 - f1) * 6.0 * hue;
+            if ((2.0 * hue) < 1.0) return f2;
+            if ((3.0 * hue) < 2.0) return f1 + (f2 - f1) * ((2.0 / 3.0) - hue) * 6.0;
+            return f1;
+        }
+        vec3 hsl2rgb(vec3 hsl) {
+            if (hsl.y == 0.0) return vec3(hsl.z);
+            float f2 = hsl.z < 0.5 ? hsl.z * (1.0 + hsl.y) : hsl.z + hsl.y - hsl.z * hsl.y;
+            float f1 = 2.0 * hsl.z - f2;
+            return vec3(hue2rgb(f1, f2, hsl.x + (1.0/3.0)), hue2rgb(f1, f2, hsl.x), hue2rgb(f1, f2, hsl.x - (1.0/3.0)));
+        }
+    `;
+    const pulseFunctions = `
+        varying float vPulseIntensity;
+        void calculatePulseIntensity(vec3 worldPos) {
+            float totalPulseIntensity = 0.0;
+            for (int i = 0; i < 3; i++) {
+                float pulseTime = uPulseTimes[i];
+                if (pulseTime < 0.0) continue;
+                float timeSinceClick = uTime - pulseTime;
+                if (timeSinceClick < 0.0 || timeSinceClick > 5.0) continue;
+                vec3 pulsePos = uPulsePositions[i];
+                float pulseRadius = timeSinceClick * uPulseSpeed;
+                float distToPulse = distance(worldPos, pulsePos);
+                float pulseThickness = 5.0;
+                float waveProximity = smoothstep(pulseThickness, 0.0, abs(distToPulse - pulseRadius));
+                totalPulseIntensity += waveProximity * smoothstep(5.0, 1.5, timeSinceClick);
+            }
+            vPulseIntensity = min(totalPulseIntensity, 1.0);
+        }
+    `;
+    const nodeShader = {
+        vertexShader: `
+        attribute float nodeSize; attribute vec3 nodeColor; uniform float uBaseNodeSize; uniform float uTime;
+        uniform vec3 uPulsePositions[3]; uniform float uPulseTimes[3]; uniform float uPulseSpeed;
+        varying vec3 vColor; ${pulseFunctions}
+        void main() {
+            vColor = nodeColor; vec3 worldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+            calculatePulseIntensity(worldPos);
+            float timeScale = 0.5 + 0.5 * sin(uTime * 0.8 + position.y * 0.3);
+            float baseSize = nodeSize * (0.7 + 0.3 * timeScale);
+            float pulseSize = baseSize * (1.0 + vPulseIntensity * 2.0);
+            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+            gl_PointSize = pulseSize * uBaseNodeSize * (900.0 / -mvPosition.z);
+            gl_Position = projectionMatrix * mvPosition;
+        }`,
+        fragmentShader: `
+        uniform vec3 uPulseColors[3]; uniform float uTime; varying vec3 vColor; varying float vPulseIntensity;
+        ${colorFunctions}
+        void main() {
+            vec2 center = 2.0 * gl_PointCoord - 1.0; float dist = length(center);
+            if (dist > 1.0) discard;
+            float glowStrength = 1.0 - smoothstep(0.0, 1.0, dist); glowStrength = pow(glowStrength, 1.2);
+            vec3 hsl = rgb2hsl(vColor); hsl.x = fract(hsl.x + uTime * 0.035); vec3 animatedColor = hsl2rgb(hsl);
+            vec3 finalColor = animatedColor;
+            if (vPulseIntensity > 0.0) {
+                vec3 pulseColor = mix(vec3(1.0), uPulseColors[0], 0.05);
+                finalColor = mix(animatedColor, pulseColor, vPulseIntensity * 0.6);
+                finalColor *= (1.0 + vPulseIntensity * 0.2);
+            }
+            float alpha = glowStrength * (0.9 - 0.5 * dist); gl_FragColor = vec4(finalColor, alpha);
+        }`
+    };
+    const connectionShader = {
+        vertexShader: `
+        uniform float uTime; uniform vec3 uPulsePositions[3]; uniform float uPulseTimes[3];
+        uniform float uPulseSpeed; varying vec3 vColor; ${pulseFunctions}
+        void main() {
+            vColor = color; vec3 worldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+            calculatePulseIntensity(worldPos);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+        fragmentShader: `
+        uniform vec3 uPulseColors[3]; uniform float uTime; varying vec3 vColor; varying float vPulseIntensity;
+        ${colorFunctions}
+        void main() {
+            vec3 hsl = rgb2hsl(vColor); hsl.x = fract(hsl.x + uTime * 0.035); vec3 animatedColor = hsl2rgb(hsl);
+            vec3 finalColor = animatedColor;
+            if (vPulseIntensity > 0.0) {
+                vec3 pulseColor = mix(vec3(1.0), uPulseColors[0], 0.05);
+                finalColor = mix(animatedColor, pulseColor, vPulseIntensity * 0.5);
+                finalColor *= (1.0 + vPulseIntensity * 0.15);
+            }
+            float alpha = 0.4; alpha = mix(alpha, 0.8, vPulseIntensity);
+            gl_FragColor = vec4(finalColor, alpha);
+        }`
+    };
+    
+    class Node {
+        constructor(position) { this.position = position; this.connections = []; this.size = THREE.MathUtils.randFloat(0.6, 1.2); }
+        addConnection(node) { if (this !== node && !this.connections.includes(node)) { this.connections.push(node); node.connections.push(this); } }
+    }
+
+    function generateTorusKnotNetwork(radius, densityFactor) {
+        const nodes = [];
+        const segments = Math.floor(256 * densityFactor);
+        const tubeRadius = 0.2;
+        const p = 3, q = 5;
+        const knotGeo = new THREE.TorusKnotGeometry(radius, tubeRadius, segments, 16, p, q);
+        const positions = knotGeo.attributes.position.array;
+        
+        for (let i = 0; i < positions.length; i += 3) {
+            nodes.push(new Node(new THREE.Vector3(positions[i], positions[i+1], positions[i+2])));
+        }
+        
+        const connectRadiusSq = 1.8 * 1.8;
+        
+        const tubeSegments = 16;
+        for (let i = 0; i < segments; i++) {
+            for (let j = 0; j < tubeSegments; j++) {
+                const currentIdx = i * tubeSegments + j;
+                
+                const nextPathIdx = ((i + 1) % segments) * tubeSegments + j;
+                if (currentIdx < nodes.length && nextPathIdx < nodes.length) {
+                    nodes[currentIdx].addConnection(nodes[nextPathIdx]);
+                }
+                
+                const nextTubeIdx = i * tubeSegments + ((j + 1) % tubeSegments);
+                if (currentIdx < nodes.length && nextTubeIdx < nodes.length) {
+                    nodes[currentIdx].addConnection(nodes[nextTubeIdx]);
+                }
+            }
+        }
+        
+        for (let i = 0; i < nodes.length; i++) {
+            for (let j = i + 1; j < Math.min(i + 50, nodes.length); j++) {
+                if (nodes[i].position.distanceToSquared(nodes[j].position) < connectRadiusSq) {
+                    nodes[i].addConnection(nodes[j]);
+                }
+            }
+        }
+        
+        return { nodes };
+    }
+
+    function generateFibonacciSphere(radius, densityFactor) {
+        const nodes = [];
+        const numPoints = Math.floor(800 * densityFactor);
+        const phi = Math.PI * (3.0 - Math.sqrt(5.0));
+        
+        for (let i = 0; i < numPoints; i++) {
+            const y = 1 - (i / (numPoints - 1)) * 2;
+            const radiusAtY = Math.sqrt(1 - y * y);
+            const theta = phi * i;
+            
+            const x = Math.cos(theta) * radiusAtY * radius;
+            const z = Math.sin(theta) * radiusAtY * radius;
+            
+            nodes.push(new Node(new THREE.Vector3(x, y * radius, z)));
+        }
+        
+        const connectRadiusSq = 1.2 * 1.2;
+        for (let i = 0; i < nodes.length; i++) {
+            for (let j = i + 1; j < Math.min(i + 20, nodes.length); j++) {
+                if (nodes[i].position.distanceToSquared(nodes[j].position) < connectRadiusSq) {
+                    nodes[i].addConnection(nodes[j]);
+                }
+            }
+        }
+        return { nodes };
+    }
+
+    function generateDNAHelix(height, radius, densityFactor) {
+        const nodes = [];
+        const numPoints = Math.floor(400 * densityFactor);
+        const helixTurns = 6;
+        
+        for (let i = 0; i < numPoints; i++) {
+            const t = (i / numPoints) * helixTurns * Math.PI * 2;
+            const y = (i / numPoints) * height - height / 2;
+            
+            const x1 = Math.cos(t) * radius;
+            const z1 = Math.sin(t) * radius;
+            nodes.push(new Node(new THREE.Vector3(x1, y, z1)));
+            
+            const x2 = Math.cos(t + Math.PI) * radius;
+            const z2 = Math.sin(t + Math.PI) * radius;
+            nodes.push(new Node(new THREE.Vector3(x2, y, z2)));
+        }
+        
+        for (let i = 0; i < nodes.length - 2; i++) {
+            if (i + 2 < nodes.length) {
+                nodes[i].addConnection(nodes[i + 2]);
+            }
+            if (i % 2 === 0 && i + 1 < nodes.length && i % 8 === 0) {
+                nodes[i].addConnection(nodes[i + 1]);
+            }
+        }
+        return { nodes };
+    }
+
+    function generateIcosahedronFractal(radius, subdivisions, densityFactor) {
+        const nodes = [];
+        const geo = new THREE.IcosahedronGeometry(radius, Math.floor(2 * densityFactor));
+        const positions = geo.attributes.position.array;
+        
+        for (let i = 0; i < positions.length; i += 3) {
+            const x = positions[i];
+            const y = positions[i + 1];
+            const z = positions[i + 2];
+            nodes.push(new Node(new THREE.Vector3(x, y, z)));
+        }
+        
+        const originalNodeCount = nodes.length;
+        for (let i = 0; i < originalNodeCount; i++) {
+            const basePos = nodes[i].position;
+            const subRadius = radius * 0.15;
+            const subPoints = 8;
+            
+            for (let j = 0; j < subPoints; j++) {
+                const theta = (j / subPoints) * Math.PI * 2;
+                const phi = Math.acos(2 * (j / subPoints) - 1);
+                const x = basePos.x + Math.sin(phi) * Math.cos(theta) * subRadius;
+                const y = basePos.y + Math.sin(phi) * Math.sin(theta) * subRadius;
+                const z = basePos.z + Math.cos(phi) * subRadius;
+                nodes.push(new Node(new THREE.Vector3(x, y, z)));
+            }
+        }
+        
+        const connectRadiusSq = 1.8 * 1.8;
+        for (let i = 0; i < nodes.length; i++) {
+            for (let j = i + 1; j < nodes.length; j++) {
+                if (nodes[i].position.distanceToSquared(nodes[j].position) < connectRadiusSq) {
+                    nodes[i].addConnection(nodes[j]);
+                }
+            }
+        }
+        return { nodes };
+    }
+
+    function generateMobiusStrip(radius, width, densityFactor) {
+        const nodes = [];
+        const numU = Math.floor(100 * densityFactor);
+        const numV = Math.floor(20 * densityFactor);
+        
+        for (let i = 0; i < numU; i++) {
+            for (let j = 0; j < numV; j++) {
+                const u = (i / numU) * Math.PI * 2;
+                const v = ((j / numV) - 0.5) * width;
+                
+                const x = (radius + v * Math.cos(u / 2)) * Math.cos(u);
+                const y = (radius + v * Math.cos(u / 2)) * Math.sin(u);
+                const z = v * Math.sin(u / 2);
+                
+                nodes.push(new Node(new THREE.Vector3(x, y, z)));
+            }
+        }
+        
+        for (let i = 0; i < numU; i++) {
+            for (let j = 0; j < numV; j++) {
+                const idx = i * numV + j;
+                if (i < numU - 1) {
+                    nodes[idx].addConnection(nodes[(i + 1) * numV + j]);
+                }
+                if (j < numV - 1) {
+                    nodes[idx].addConnection(nodes[i * numV + (j + 1)]);
+                }
+            }
+        }
+        return { nodes };
+    }
+
+    function generateGalaxyNetwork(radius, densityFactor) {
+        const nodes = [];
+        const numPoints = Math.floor(1000 * densityFactor);
+        const arms = 4;
+        const armSeparation = 2 * Math.PI / arms;
+        const pointsPerArm = Math.floor(numPoints / arms);
+        
+        for (let arm = 0; arm < arms; arm++) {
+            for (let i = 0; i < pointsPerArm; i++) {
+                const t = i / pointsPerArm;
+                const dist = Math.pow(t, 1.3) * radius;
+                const armAngle = arm * armSeparation + dist * 0.5;
+                
+                const spiralFactor = Math.log(dist + 1) * 0.3;
+                
+                const randomOffset = (Math.random() - 0.5) * 0.3;
+                const perpOffset = (Math.random() - 0.5) * 0.4;
+                
+                const angle = armAngle + spiralFactor;
+                const x = Math.cos(angle) * dist + randomOffset * Math.cos(angle + Math.PI/2);
+                const z = Math.sin(angle) * dist + randomOffset * Math.sin(angle + Math.PI/2);
+                const y = (Math.random() - 0.5) * 0.3 + perpOffset * 0.1;
+                
+                nodes.push(new Node(new THREE.Vector3(x, y, z)));
+            }
+        }
+        
+        const connectRadiusSq = 1.2 * 1.2;
+        for (let i = 0; i < nodes.length; i++) {
+            let connectionsCount = 0;
+            for (let j = 0; j < nodes.length; j++) {
+                if (i !== j && nodes[i].position.distanceToSquared(nodes[j].position) < connectRadiusSq) {
+                    nodes[i].addConnection(nodes[j]);
+                    connectionsCount++;
+                }
+            }
+            
+            if (connectionsCount < 2 && i < nodes.length - 1) {
+                const nextIdx = (i + 1) % nodes.length;
+                if (!nodes[i].connections.includes(nodes[nextIdx])) {
+                    nodes[i].addConnection(nodes[nextIdx]);
+                }
+            }
+        }
+        return { nodes };
+    }
+
+    let networkMeshes = [];
+    const groups = [new THREE.Group(), new THREE.Group(), new THREE.Group()];
+    groups.forEach(g => scene.add(g));
+    function createNetworkVisualization(densityFactor = 1.0) {
+        groups.forEach(group => {
+            while(group.children.length > 0){
+                const obj = group.children[0];
+                group.remove(obj);
+                if(obj.geometry) obj.geometry.dispose();
+                if(obj.material) obj.material.dispose();
+            }
+        });
+        let networks = [];
+        networkMeshes = [];
+        networks.push(generateFibonacciSphere(10, densityFactor));
+        networks.push(generateDNAHelix(15, 4, densityFactor));
+        networks.push(generateIcosahedronFractal(8, 2, densityFactor));
+        networks.push(generateMobiusStrip(6, 2, densityFactor));
+        networks.push(generateTorusKnotNetwork(7, densityFactor));
+        networks.push(generateGalaxyNetwork(7, densityFactor));
+        networks.forEach((network, index) => {
+            const group = groups[index % groups.length];
+            const nodePositions = [], nodeSizes = [], nodeColors = [];
+            network.nodes.forEach(node => {
+                nodePositions.push(node.position.x, node.position.y, node.position.z);
+                nodeSizes.push(node.size);
+                nodeColors.push(1,1,1);
+            });
+            
+            const nodesGeometry = new THREE.BufferGeometry();
+            nodesGeometry.setAttribute('position', new THREE.Float32BufferAttribute(nodePositions, 3));
+            nodesGeometry.setAttribute('nodeSize', new THREE.Float32BufferAttribute(nodeSizes, 1));
+            nodesGeometry.setAttribute('nodeColor', new THREE.Float32BufferAttribute(nodeColors, 3));
+            const nodesMaterial = new THREE.ShaderMaterial({
+                uniforms: THREE.UniformsUtils.clone(pulseUniforms),
+                vertexShader: nodeShader.vertexShader,
+                fragmentShader: nodeShader.fragmentShader,
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending
+            });
+            const nodesMesh = new THREE.Points(nodesGeometry, nodesMaterial);
+            group.add(nodesMesh);
+            const connectionPositions = [], connectionColors = [];
+            const processedConnections = new Set();
+            network.nodes.forEach((node, nodeIdx) => {
+                node.connections.forEach(connectedNode => {
+                    const connectedIdx = network.nodes.indexOf(connectedNode);
+                    const key = Math.min(nodeIdx, connectedIdx) + '-' + Math.max(nodeIdx, connectedIdx);
+                    if (!processedConnections.has(key)) {
+                        processedConnections.add(key);
+                        connectionPositions.push(node.position.x, node.position.y, node.position.z);
+                        connectionPositions.push(connectedNode.position.x, connectedNode.position.y, connectedNode.position.z);
+                        connectionColors.push(1,1,1, 1,1,1);
+                    }
+                });
+            });
+            
+            const connectionsGeometry = new THREE.BufferGeometry();
+            connectionsGeometry.setAttribute('position', new THREE.Float32BufferAttribute(connectionPositions, 3));
+            connectionsGeometry.setAttribute('color', new THREE.Float32BufferAttribute(connectionColors, 3));
+            const connectionsMaterial = new THREE.ShaderMaterial({
+                uniforms: THREE.UniformsUtils.clone(pulseUniforms),
+                vertexShader: connectionShader.vertexShader,
+                fragmentShader: connectionShader.fragmentShader,
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending,
+                vertexColors: true
+            });
+            const connectionsMesh = new THREE.LineSegments(connectionsGeometry, connectionsMaterial);
+            group.add(connectionsMesh);
+            networkMeshes.push({ nodesMesh, connectionsMesh, network });
+        });
+        updateTheme(config.activePaletteIndex);
+    }
+    function updateTheme(paletteIndex) {
+        config.activePaletteIndex = paletteIndex;
+        if (networkMeshes.length === 0) return;
+        networkMeshes.forEach((meshes, meshIndex) => {
+            const { nodesMesh, connectionsMesh, network } = meshes;
+            const currentPaletteIndex = (paletteIndex + meshIndex) % colorPalettes.length;
+            const palette = colorPalettes[currentPaletteIndex];
+            const nodeColorsAttr = nodesMesh.geometry.attributes.nodeColor;
+            network.nodes.forEach((node, i) => {
+                const color = palette[i % palette.length].clone();
+                color.offsetHSL(THREE.MathUtils.randFloatSpread(0.05), THREE.MathUtils.randFloatSpread(0.1), 0);
+                nodeColorsAttr.setXYZ(i, color.r, color.g, color.b);
+            });
+            nodeColorsAttr.needsUpdate = true;
+            const connectionColorsAttr = connectionsMesh.geometry.attributes.color;
+            let currentConnection = 0;
+            const processedConnections = new Set();
+            network.nodes.forEach((node, nodeIdx) => {
+                node.connections.forEach(connectedNode => {
+                    const connectedIdx = network.nodes.indexOf(connectedNode);
+                    const key = Math.min(nodeIdx, connectedIdx) + '-' + Math.max(nodeIdx, connectedIdx);
+                    if (!processedConnections.has(key)) {
+                        processedConnections.add(key);
+                        const color = palette[(currentConnection) % palette.length].clone();
+                        color.offsetHSL(THREE.MathUtils.randFloatSpread(0.05), 0, 0.1);
+                        connectionColorsAttr.setXYZ(currentConnection * 2, color.r, color.g, color.b);
+                        connectionColorsAttr.setXYZ(currentConnection * 2 + 1, color.r, color.g, color.b);
+                        currentConnection++;
+                    }
+                });
+            });
+            connectionColorsAttr.needsUpdate = true;
+            nodesMesh.material.uniforms.uPulseColors.value.forEach((c, i) => c.copy(palette[i % palette.length]));
+            connectionsMesh.material.uniforms.uPulseColors.value.forEach((c, i) => c.copy(palette[i % palette.length]));
+        });
+    }
+
+    let lastPulseIndex = 0;
+    function triggerRandomPulse() {
+        const pulsePosition = new THREE.Vector3(0, 0, 0);
+        const time = clock.getElapsedTime();
+        if (networkMeshes.length > 0) {
+            lastPulseIndex = (lastPulseIndex + 1) % 3;
+            networkMeshes.forEach(meshes => {
+                const uniforms = [meshes.nodesMesh.material.uniforms, meshes.connectionsMesh.material.uniforms];
+                uniforms.forEach(u => {
+                    u.uPulsePositions.value[lastPulseIndex].copy(pulsePosition);
+                    u.uPulseTimes.value[lastPulseIndex] = time;
+                    const palette = colorPalettes[(config.activePaletteIndex + 1) % colorPalettes.length];
+                    u.uPulseColors.value[lastPulseIndex].copy(palette[Math.floor(Math.random() * palette.length)]);
+                });
+            });
+        }
+    }
+    
+    const clock = new THREE.Clock();
+    let lastAutomaticPulseTime = -2;
+    const pulseInterval = 2.0;
+    let lastThemeChangeTime = 0;
+    const themeChangeInterval = 6;
+    function animate() {
+        requestAnimationFrame(animate);
+        const t = clock.getElapsedTime();
+        if (t - lastAutomaticPulseTime > pulseInterval) {
+            triggerRandomPulse();
+            lastAutomaticPulseTime = t;
+        }
+        if (t - lastThemeChangeTime > themeChangeInterval) {
+            const newPaletteIndex = (config.activePaletteIndex + 1) % colorPalettes.length;
+            updateTheme(newPaletteIndex);
+            lastThemeChangeTime = t;
+        }
+        networkMeshes.forEach(meshes => {
+            meshes.nodesMesh.material.uniforms.uTime.value = t;
+            meshes.connectionsMesh.material.uniforms.uTime.value = t;
+        });
+        
+        groups[0].rotation.y += 0.0008;
+        groups[0].rotation.x += 0.0003;
+        groups[1].rotation.y -= 0.0015;
+        groups[1].rotation.x += 0.0005;
+        groups[2].rotation.y += 0.0012;
+        groups[2].rotation.z += 0.0004;
+        
+        starField.rotation.y += 0.0001;
+        controls.update();
+        composer.render();
+    }
+
+    function init() {
+        createNetworkVisualization(config.densityFactor);
+        updateTheme(config.activePaletteIndex);
+        animate();
+    }
+    function onWindowResize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        composer.setSize(window.innerWidth, window.innerHeight);
+        bloomPass.resolution.set(window.innerWidth, window.innerHeight);
+    }
+    window.addEventListener('resize', onWindowResize);
+    init();
+</script>
+    
+  </body>
+  
+</html>
